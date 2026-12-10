@@ -1,0 +1,1343 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>デタラメ骨格トラッカー | AI姿勢推定ラボ</title>
+<!-- MediaPipe Pose CDN（リアルタイム骨格検出AIライブラリ） -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+<style>
+  /* ==========================================================================
+     ベースデザイン・カラー定義（AIラボ × スポーツ解析ダークテーマ）
+     ========================================================================== */
+  :root {
+    --bg: #090d16;
+    --panel: #111827;
+    --card: #1f2937;
+    --border: #374151;
+    --text: #f9fafb;
+    --muted: #9ca3af;
+    --accent: #06b6d4;      /* シアン（骨格ライン） */
+    --accent-pink: #ec4899; /* ピンク（関節ノード） */
+    --green: #10b981;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background-color: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px;
+  }
+
+  .app-wrapper {
+    width: 100%;
+    max-width: 900px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* ==========================================================================
+     ヘッダー
+     ========================================================================== */
+  header {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 12px 18px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .title-group h1 {
+    font-size: 1.3rem;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: linear-gradient(90deg, #22d3ee, #f472b6);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .title-group p {
+    font-size: 0.75rem;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .status-pill {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+
+  .status-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--warn);
+  }
+
+  .status-dot.active {
+    background: var(--green);
+    box-shadow: 0 0 8px var(--green);
+  }
+
+  .status-dot.error {
+    background: var(--danger);
+  }
+
+  /* ==========================================================================
+     メイン映像＆骨格描画キャンバスステージ
+     ========================================================================== */
+  .stage-container {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    min-height: 300px;
+    max-height: 65vh;
+    background: #000000;
+    border-radius: 20px;
+    overflow: hidden;
+    border: 2px solid var(--border);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+
+  @media (max-width: 600px) {
+    .stage-container {
+      aspect-ratio: 3 / 4;
+      max-height: 60vh;
+    }
+  }
+
+  /* 生カメラ映像は非表示にし、キャンバスへ合成描画する */
+  #webcam {
+    display: none;
+  }
+
+  #outputCanvas {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  /* 初期起動・ローディング・エラーオーバーレイ */
+  .overlay-screen {
+    position: absolute;
+    inset: 0;
+    background: rgba(9, 13, 22, 0.88);
+    backdrop-filter: blur(6px);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    padding: 24px;
+    z-index: 10;
+    gap: 14px;
+  }
+
+  .overlay-screen.hidden {
+    display: none;
+  }
+
+  .overlay-icon {
+    font-size: 3rem;
+  }
+
+  .overlay-title {
+    font-size: 1.35rem;
+    font-weight: 900;
+  }
+
+  .overlay-desc {
+    font-size: 0.9rem;
+    color: var(--muted);
+    max-width: 440px;
+    line-height: 1.6;
+  }
+
+  .btn-start {
+    background: linear-gradient(135deg, #06b6d4, #2563eb);
+    color: #ffffff;
+    border: none;
+    padding: 14px 28px;
+    border-radius: 999px;
+    font-size: 1.05rem;
+    font-weight: 900;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(6, 182, 212, 0.4);
+    transition: transform 0.1s;
+  }
+
+  .btn-start:active {
+    transform: scale(0.96);
+  }
+
+  /* キャンバス上のライブHUD（FPS＆検出状態） */
+  .hud-badge {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    background: rgba(17, 24, 39, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: #22d3ee;
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  /* ==========================================================================
+     コントロールボタン群
+     ========================================================================== */
+  .controls-bar {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+
+  @media (max-width: 640px) {
+    .controls-bar {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+
+  .ctrl-btn {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 12px 10px;
+    border-radius: 12px;
+    font-size: 0.85rem;
+    font-weight: 800;
+    cursor: pointer;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.15s;
+  }
+
+  .ctrl-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+
+  .ctrl-btn.active {
+    background: rgba(6, 182, 212, 0.2);
+    border-color: var(--accent);
+    color: #22d3ee;
+  }
+
+  .ctrl-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .ctrl-btn.recording {
+    background: rgba(239, 68, 68, 0.25);
+    border-color: var(--danger);
+    color: #fca5a5;
+    animation: recPulse 1.2s infinite;
+  }
+
+  @keyframes recPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+    50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+  }
+
+  /* ==========================================================================
+     動画2枚重ね合わせ（オーバーレイ比較）コントロールパネル
+     ========================================================================== */
+  .overlay-video-panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .overlay-video-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .overlay-video-header h2 {
+    font-size: 0.95rem;
+    font-weight: 800;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .file-upload-group {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .file-label-btn {
+    background: var(--card);
+    border: 1px dashed var(--accent);
+    color: #22d3ee;
+    padding: 8px 14px;
+    border-radius: 10px;
+    font-size: 0.82rem;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.15s;
+  }
+
+  .file-label-btn:hover {
+    background: rgba(6, 182, 212, 0.15);
+  }
+
+  .file-label-btn.secondary {
+    border-color: var(--warn);
+    color: #fbbf24;
+  }
+
+  .file-label-btn.secondary:hover {
+    background: rgba(245, 158, 11, 0.15);
+  }
+
+  .video-mixer-controls {
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    background: var(--card);
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+  }
+
+  .video-mixer-controls.visible {
+    display: flex;
+  }
+
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 0.82rem;
+    font-weight: 700;
+  }
+
+  .slider-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--warn);
+    cursor: pointer;
+  }
+
+  .playback-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .mini-btn-group {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .mini-btn {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 800;
+    cursor: pointer;
+  }
+
+  .mini-btn.active {
+    background: var(--warn);
+    color: #090d16;
+    border-color: var(--warn);
+  }
+
+  /* ==========================================================================
+     関節角度リアルタイムモニター（数学ベクトル＆部活フォーム解析用）
+     ========================================================================== */
+  .angles-panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px 18px;
+  }
+
+  .angles-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .angles-header h2 {
+    font-size: 0.95rem;
+    font-weight: 800;
+    color: var(--text);
+  }
+
+  .angles-header span {
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+
+  .angles-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+  }
+
+  @media (max-width: 540px) {
+    .angles-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+
+  .angle-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px;
+    text-align: center;
+  }
+
+  .angle-label {
+    font-size: 0.78rem;
+    color: var(--muted);
+    font-weight: 700;
+  }
+
+  .angle-value {
+    font-size: 1.4rem;
+    font-weight: 900;
+    color: #f472b6;
+    margin-top: 2px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* トースト通知 */
+  #toast {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%) translateY(80px);
+    background: var(--accent);
+    color: #090d16;
+    padding: 10px 20px;
+    border-radius: 999px;
+    font-weight: 900;
+    font-size: 0.9rem;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    transition: all 0.25s ease;
+    pointer-events: none;
+    z-index: 100;
+  }
+
+  #toast.show {
+    transform: translateX(-50%) translateY(0);
+    opacity: 1;
+  }
+</style>
+</head>
+<body>
+
+<div class="app-wrapper">
+  <!-- ヘッダー -->
+  <header>
+    <div class="title-group">
+      <h1>🦴 デタラメ骨格トラッカー</h1>
+      <p>情報Ⅰ「AI姿勢推定」＆ 数学「ベクトル内積」＆ 部活フォーム解析教材</p>
+    </div>
+    <div class="status-pill">
+      <span class="status-dot" id="statusDot"></span>
+      <span id="statusText">待機中</span>
+    </div>
+  </header>
+
+  <!-- カメラ＆骨格描画ステージ -->
+  <div class="stage-container">
+    <video id="webcam" playsinline muted></video>
+    <!-- 比較・重ね合わせ用ビデオ要素（非表示でキャンバスへ合成） -->
+    <video id="refVideo" playsinline muted loop style="display:none;"></video>
+    <video id="baseVideoFile" playsinline muted loop style="display:none;"></video>
+    <canvas id="outputCanvas"></canvas>
+
+    <div class="hud-badge" id="hudBadge">AIモデル待機中</div>
+
+    <!-- 起動前・ローディング・エラー用オーバーレイ -->
+    <div class="overlay-screen" id="overlayScreen">
+      <div class="overlay-icon" id="overlayIcon">📷</div>
+      <div class="overlay-title" id="overlayTitle">カメラを起動して骨格を検出</div>
+      <div class="overlay-desc" id="overlayDesc">
+        カメラに映った人の関節（33点）をAIがリアルタイムで抽出し、骨格の線（ボーン）と肘・膝の角度を表示します。<br>
+        ※映像データは外部サーバーに送信されず、ブラウザ内だけで処理されます。
+      </div>
+      <button type="button" class="btn-start" id="startCameraBtn">▶ カメラを起動する</button>
+    </div>
+  </div>
+
+  <!-- 操作コントロールボタン -->
+  <div class="controls-bar">
+    <button type="button" class="ctrl-btn" id="btnStickMode" disabled>
+      🦴 骨格のみ（背景隠し）
+    </button>
+    <button type="button" class="ctrl-btn active" id="btnShowAngles" disabled>
+      📐 関節角度表示 ON
+    </button>
+    <button type="button" class="ctrl-btn" id="btnFlipCamera" disabled>
+      🔄 カメラ切替
+    </button>
+    <button type="button" class="ctrl-btn" id="btnRecord" disabled>
+      🔴 録画開始
+    </button>
+    <button type="button" class="ctrl-btn" id="btnSnapshot" disabled>
+      📸 静止画保存
+    </button>
+  </div>
+
+  <!-- 動画2枚重ね合わせ（フォーム比較）パネル -->
+  <section class="overlay-video-panel">
+    <div class="overlay-video-header">
+      <h2>🎬 動画オーバーレイ比較（2映像の重ね合わせ）</h2>
+      <div class="file-upload-group">
+        <label class="file-label-btn">
+          📁 ベース動画を選択（カメラ代替）
+          <input type="file" id="inputBaseVideo" accept="video/*" style="display:none;">
+        </label>
+        <label class="file-label-btn secondary">
+          ➕ 重ねるお手本動画を選択
+          <input type="file" id="inputRefVideo" accept="video/*" style="display:none;">
+        </label>
+      </div>
+    </div>
+
+    <div class="video-mixer-controls" id="videoMixerControls">
+      <div class="slider-row">
+        <span>ベース映像</span>
+        <input type="range" id="overlayOpacitySlider" min="0" max="100" value="50">
+        <span>重ねる動画 (<strong id="opacityValueText">50</strong>%)</span>
+      </div>
+      <div class="playback-row">
+        <div class="mini-btn-group">
+          <button type="button" class="mini-btn" id="btnTogglePlayBoth">⏯️ 再生 / 一時停止</button>
+          <button type="button" class="mini-btn" id="btnSpeed025">0.25倍速</button>
+          <button type="button" class="mini-btn" id="btnSpeed05">0.5倍速</button>
+          <button type="button" class="mini-btn active" id="btnSpeed10">1.0倍速</button>
+        </div>
+        <div class="mini-btn-group">
+          <button type="button" class="mini-btn active" id="btnRefSkeleton">🟠 重ね動画の骨格 ON</button>
+          <button type="button" class="mini-btn" id="btnClearOverlay">✖ 重ね解除</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 関節角度リアルタイム計算パネル -->
+  <section class="angles-panel">
+    <div class="angles-header">
+      <h2>📐 リアルタイム関節角度（ベクトル内積から算出）</h2>
+      <span>※画面上の左右ではなく、被写体本人の「右・左」基準</span>
+    </div>
+    <div class="angles-grid">
+      <div class="angle-card">
+        <div class="angle-label">右ひじ角度</div>
+        <div class="angle-value" id="angleRightElbow">---°</div>
+      </div>
+      <div class="angle-card">
+        <div class="angle-label">左ひじ角度</div>
+        <div class="angle-value" id="angleLeftElbow">---°</div>
+      </div>
+      <div class="angle-card">
+        <div class="angle-label">右ひざ角度</div>
+        <div class="angle-value" id="angleRightKnee">---°</div>
+      </div>
+      <div class="angle-card">
+        <div class="angle-label">左ひざ角度</div>
+        <div class="angle-value" id="angleLeftKnee">---°</div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div id="toast">画像を保存しました！</div>
+
+<script>
+  /**
+   * ==========================================================================
+   * 【高校「情報」「数学」授業用 ＆ 部活トレーニング用 プログラム】
+   *
+   * 生徒の皆さんへ：
+   * 下の「★改造ポイント1〜3」の値を変更すると、骨格の線の太さや色、
+   * AIの検出感度をカスタマイズできます！
+   * ==========================================================================
+   */
+
+  // ★改造ポイント1：骨格の線（ボーン）の太さと色を変えてみよう
+  const BONE_LINE_WIDTH = 5;
+  const BONE_COLOR_BODY = '#22d3ee'; // 体幹・腕の線の色（シアン）
+  const BONE_COLOR_LEG  = '#34d399'; // 脚の線の色（エメラルドグリーン）
+
+  // ★改造ポイント2：関節の点（ノード）の大きさと色を変えてみよう
+  const JOINT_RADIUS = 7;
+  const JOINT_COLOR  = '#ec4899';    // 関節の点の色（ピンク）
+
+  // ★改造ポイント3：AIの信頼度しきい値（0.0 〜 1.0）
+  // 数値を下げると隠れている関節も無理やり予測して線をつなぎ、上げると確実な関節だけ描画します
+  const VISIBILITY_THRESHOLD = 0.55;
+
+  // ==========================================================================
+  // 骨格の接続ペア定義（MediaPipe Pose 33ランドマークのインデックス番号）
+  // ==========================================================================
+  const BODY_CONNECTIONS = [
+    [11, 12], // 両肩
+    [11, 23], // 左肩 - 左腰
+    [12, 24], // 右肩 - 右腰
+    [23, 24], // 両腰
+    [11, 13], // 左肩 - 左ひじ
+    [13, 15], // 左ひじ - 左手首
+    [12, 14], // 右肩 - 右ひじ
+    [14, 16], // 右ひじ - 右手首
+    [15, 17], [15, 19], [15, 21], // 左手先
+    [16, 18], [16, 20], [16, 22]  // 右手先
+  ];
+
+  const LEG_CONNECTIONS = [
+    [23, 25], // 左腰 - 左ひざ
+    [25, 27], // 左ひざ - 左足首
+    [27, 29], [27, 31], [29, 31], // 左足先
+    [24, 26], // 右腰 - 右ひざ
+    [26, 28], // 右ひざ - 右足首
+    [28, 30], [28, 32], [30, 32]  // 右足先
+  ];
+
+  // 描画対象の主要関節インデックス（顔の細かい点は省き、体の関節を強調）
+  const TARGET_JOINTS = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+
+  // ==========================================================================
+  // アプリ状態管理変数
+  // ==========================================================================
+  const videoEl       = document.getElementById('webcam');
+  const refVideoEl    = document.getElementById('refVideo');
+  const baseVideoEl   = document.getElementById('baseVideoFile');
+  const canvasEl      = document.getElementById('outputCanvas');
+  const ctx           = canvasEl.getContext('2d');
+  const overlayScreen = document.getElementById('overlayScreen');
+  const overlayIcon   = document.getElementById('overlayIcon');
+  const overlayTitle  = document.getElementById('overlayTitle');
+  const overlayDesc   = document.getElementById('overlayDesc');
+  const startBtn      = document.getElementById('startCameraBtn');
+  const statusDot     = document.getElementById('statusDot');
+  const statusText    = document.getElementById('statusText');
+  const hudBadge      = document.getElementById('hudBadge');
+
+  const btnStickMode  = document.getElementById('btnStickMode');
+  const btnShowAngles = document.getElementById('btnShowAngles');
+  const btnFlipCamera = document.getElementById('btnFlipCamera');
+  const btnRecord     = document.getElementById('btnRecord');
+  const btnSnapshot   = document.getElementById('btnSnapshot');
+
+  const inputBaseVideo       = document.getElementById('inputBaseVideo');
+  const inputRefVideo        = document.getElementById('inputRefVideo');
+  const videoMixerControls   = document.getElementById('videoMixerControls');
+  const overlayOpacitySlider = document.getElementById('overlayOpacitySlider');
+  const opacityValueText     = document.getElementById('opacityValueText');
+  const btnTogglePlayBoth    = document.getElementById('btnTogglePlayBoth');
+  const btnRefSkeleton       = document.getElementById('btnRefSkeleton');
+  const btnClearOverlay      = document.getElementById('btnClearOverlay');
+
+  let poseDetector       = null;
+  let refPoseDetector    = null; // 重ね合わせ動画用の第2AIインスタンス
+  let currentStream      = null;
+  let facingMode         = 'user'; // 'user'（インカメラ） | 'environment'（アウトカメラ）
+  let isStickOnly        = false;  // 骨格のみモード（背景黒塗り）
+  let showAnglesOnHud    = true;   // キャンバス上の角度数値表示
+  let isProcessing       = false;
+  let isRefProcessing    = false;
+  let animFrameId        = null;
+  let lastFrameTime      = performance.now();
+
+  let useBaseVideoFile   = false;  // trueならカメラの代わりにベース動画ファイルを使用
+  let hasRefVideo        = false;  // 重ね合わせ用動画が読み込まれているか
+  let overlayOpacity     = 0.5;    // 重ねる動画の透明度（0.0〜1.0）
+  let showRefSkeleton    = true;   // 重ねる動画側の骨格も描画するか
+  let latestRefLandmarks = null;   // 重ね動画の最新骨格データ
+
+  let mediaRecorder      = null;   // キャンバス録画用MediaRecorder
+  let recordedChunks     = [];
+  let isRecording        = false;
+
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(() => t.classList.remove('show'), 2400);
+  }
+
+  function setStatus(state, text) {
+    statusDot.className = 'status-dot ' + state;
+    statusText.textContent = text;
+  }
+
+  // ==========================================================================
+  // 数学「ベクトル内積」を使った3点間の角度計算（度数法 0°〜180°）
+  // 点A（始点）・点B（関節の頂点）・点C（終点）から ∠ABC を求める
+  // ==========================================================================
+  function calculateJointAngle(a, b, c) {
+    if (!a || !b || !c) return null;
+    if ((a.visibility ?? 0) < VISIBILITY_THRESHOLD ||
+        (b.visibility ?? 0) < VISIBILITY_THRESHOLD ||
+        (c.visibility ?? 0) < VISIBILITY_THRESHOLD) {
+      return null;
+    }
+
+    // ベクトル BA = (a.x - b.x, a.y - b.y), ベクトル BC = (c.x - b.x, c.y - b.y)
+    const bax = a.x - b.x;
+    const bay = a.y - b.y;
+    const bcx = c.x - b.x;
+    const bcy = c.y - b.y;
+
+    const magBA = Math.hypot(bax, bay);
+    const magBC = Math.hypot(bcx, bcy);
+    if (magBA === 0 || magBC === 0) return null; // ゼロ除算防止
+
+    // 内積公式: cosθ = (BA・BC) / (|BA||BC|)
+    let cosTheta = (bax * bcx + bay * bcy) / (magBA * magBC);
+    // 浮動小数点誤差による [-1, 1] 範囲外をクランプ
+    cosTheta = Math.max(-1, Math.min(1, cosTheta));
+
+    const angleRad = Math.acos(cosTheta);
+    return Math.round((angleRad * 180) / Math.PI);
+  }
+
+  // ==========================================================================
+  // MediaPipe Pose の初期化と描画コールバック
+  // ==========================================================================
+  async function initPoseAI() {
+    if (poseDetector) return;
+
+    if (typeof Pose === 'undefined') {
+      throw new Error('AIライブラリ(MediaPipe)の読み込みに失敗しました。インターネット接続を確認してください。');
+    }
+
+    poseDetector = new Pose({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
+    });
+
+    poseDetector.setOptions({
+      modelComplexity: 1,        // 0:軽量高速 / 1:標準バランス / 2:高精度
+      smoothLandmarks: true,     // 関節のブレを滑らかに補正
+      enableSegmentation: false,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+
+    poseDetector.onResults(onPoseResults);
+  }
+
+  async function initRefPoseAI() {
+    if (refPoseDetector) return;
+    if (typeof Pose === 'undefined') return;
+
+    refPoseDetector = new Pose({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
+    });
+
+    refPoseDetector.setOptions({
+      modelComplexity: 0,        // 2本同時処理の負荷を下げるため軽量モデルを使用
+      smoothLandmarks: true,
+      enableSegmentation: false,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+
+    refPoseDetector.onResults((results) => {
+      latestRefLandmarks = results.poseLandmarks || null;
+    });
+  }
+
+  function onPoseResults(results) {
+    const now = performance.now();
+    const fps = Math.round(1000 / Math.max(1, now - lastFrameTime));
+    lastFrameTime = now;
+
+    const activeSource = useBaseVideoFile ? baseVideoEl : videoEl;
+    const width = activeSource.videoWidth || 640;
+    const height = activeSource.videoHeight || 480;
+    if (canvasEl.width !== width || canvasEl.height !== height) {
+      canvasEl.width = width;
+      canvasEl.height = height;
+    }
+
+    ctx.save();
+    ctx.clearRect(0, 0, width, height);
+
+    // インカメラ時のみ鏡のように左右反転して描画（動画ファイル時は反転しない）
+    const isMirrored = (!useBaseVideoFile && facingMode === 'user');
+    if (isMirrored) {
+      ctx.translate(width, 0);
+      ctx.scale(-1, 1);
+    }
+
+    // 1. 背景描画（通常カメラ/ベース動画 OR 骨格のみ黒背景）
+    if (isStickOnly) {
+      ctx.fillStyle = '#050811';
+      ctx.fillRect(0, 0, width, height);
+      drawTechGrid(width, height);
+    } else {
+      ctx.drawImage(results.image, 0, 0, width, height);
+      ctx.fillStyle = 'rgba(9, 13, 22, 0.22)';
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    // 1.5 重ね合わせ動画（お手本動画）の半透明合成描画
+    if (hasRefVideo && refVideoEl.readyState >= 2 && !isStickOnly) {
+      ctx.save();
+      // ベースがミラー反転している場合でも、お手本動画は正像のまま重ねる
+      if (isMirrored) {
+        ctx.translate(width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.globalAlpha = overlayOpacity;
+      ctx.drawImage(refVideoEl, 0, 0, width, height);
+      ctx.restore();
+    }
+
+    // 1.8 重ね合わせ動画側の骨格（オレンジ×黄色）を描画
+    if (hasRefVideo && showRefSkeleton && latestRefLandmarks) {
+      ctx.save();
+      if (isMirrored) {
+        ctx.translate(width, 0);
+        ctx.scale(-1, 1);
+      }
+      drawConnections(latestRefLandmarks, BODY_CONNECTIONS, '#f59e0b', width, height);
+      drawConnections(latestRefLandmarks, LEG_CONNECTIONS, '#eab308', width, height);
+      drawJointsCustom(latestRefLandmarks, width, height, '#fbbf24', 5);
+      ctx.restore();
+    }
+
+    const landmarks = results.poseLandmarks;
+
+    if (landmarks && landmarks.length > 0) {
+      const modeTag = hasRefVideo ? '2映像オーバーレイ中' : '33関節トラッキング';
+      const recTag  = isRecording ? ' | ● REC' : '';
+      hudBadge.textContent = `検出中 (${fps} FPS) | ${modeTag}${recTag}`;
+
+      // 2. ボーン（骨格の線）を描画
+      drawConnections(landmarks, BODY_CONNECTIONS, BONE_COLOR_BODY, width, height);
+      drawConnections(landmarks, LEG_CONNECTIONS, BONE_COLOR_LEG, width, height);
+
+      // 頭部（鼻・両耳・両目をつなぐ簡易ヘッドライン）
+      drawHeadOutline(landmarks, width, height);
+
+      // 3. 関節ノード（点）を描画
+      drawJoints(landmarks, width, height);
+
+      // 4. 関節角度を計算して画面＆HUDに反映
+      updateAndDrawAngles(landmarks, width, height, isMirrored);
+    } else {
+      const recTag = isRecording ? ' | ● REC' : '';
+      hudBadge.textContent = `人物探索中... (${fps} FPS)${recTag}`;
+      resetAngleCards();
+    }
+
+    ctx.restore();
+  }
+
+  function drawTechGrid(w, h) {
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.12)';
+    ctx.lineWidth = 1;
+    const step = 60;
+    for (let x = 0; x < w; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+    for (let y = 0; y < h; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+  }
+
+  function drawConnections(landmarks, pairs, color, w, h) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = BONE_LINE_WIDTH;
+    ctx.lineCap = 'round';
+
+    for (const [i, j] of pairs) {
+      const p1 = landmarks[i];
+      const p2 = landmarks[j];
+      if (!p1 || !p2) continue;
+      if ((p1.visibility ?? 0) < VISIBILITY_THRESHOLD || (p2.visibility ?? 0) < VISIBILITY_THRESHOLD) {
+        continue;
+      }
+      ctx.beginPath();
+      ctx.moveTo(p1.x * w, p1.y * h);
+      ctx.lineTo(p2.x * w, p2.y * h);
+      ctx.stroke();
+    }
+  }
+
+  function drawHeadOutline(landmarks, w, h) {
+    const nose = landmarks[0];
+    const leftShoulder = landmarks[11];
+    const rightShoulder = landmarks[12];
+    if (!nose || !leftShoulder || !rightShoulder) return;
+    if ((nose.visibility ?? 0) < VISIBILITY_THRESHOLD) return;
+
+    // 首の中心点（両肩の中点）から鼻へ線を引き、頭の位置を可視化
+    const neckX = ((leftShoulder.x + rightShoulder.x) / 2) * w;
+    const neckY = ((leftShoulder.y + rightShoulder.y) / 2) * h;
+
+    ctx.strokeStyle = '#f472b6';
+    ctx.lineWidth = BONE_LINE_WIDTH - 1;
+    ctx.beginPath();
+    ctx.moveTo(neckX, neckY);
+    ctx.lineTo(nose.x * w, nose.y * h);
+    ctx.stroke();
+
+    // 顔の円
+    const shoulderDist = Math.hypot((leftShoulder.x - rightShoulder.x) * w, (leftShoulder.y - rightShoulder.y) * h);
+    const headRadius = Math.max(16, shoulderDist * 0.28);
+    ctx.beginPath();
+    ctx.arc(nose.x * w, nose.y * h, headRadius, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  function drawJoints(landmarks, w, h) {
+    drawJointsCustom(landmarks, w, h, JOINT_COLOR, JOINT_RADIUS);
+  }
+
+  function drawJointsCustom(landmarks, w, h, color, radius) {
+    for (const idx of TARGET_JOINTS) {
+      const pt = landmarks[idx];
+      if (!pt || (pt.visibility ?? 0) < VISIBILITY_THRESHOLD) continue;
+
+      const x = pt.x * w;
+      const y = pt.y * h;
+
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+    }
+  }
+
+  function updateAndDrawAngles(landmarks, w, h, isMirrored) {
+    // 12:右肩, 14:右ひじ, 16:右手首
+    const rElbow = calculateJointAngle(landmarks[12], landmarks[14], landmarks[16]);
+    // 11:左肩, 13:左ひじ, 15:左手首
+    const lElbow = calculateJointAngle(landmarks[11], landmarks[13], landmarks[15]);
+    // 24:右腰, 26:右ひざ, 28:右足首
+    const rKnee  = calculateJointAngle(landmarks[24], landmarks[26], landmarks[28]);
+    // 23:左腰, 25:左ひざ, 27:左足首
+    const lKnee  = calculateJointAngle(landmarks[23], landmarks[25], landmarks[27]);
+
+    document.getElementById('angleRightElbow').textContent = rElbow !== null ? `${rElbow}°` : '---°';
+    document.getElementById('angleLeftElbow').textContent  = lElbow !== null ? `${lElbow}°` : '---°';
+    document.getElementById('angleRightKnee').textContent  = rKnee  !== null ? `${rKnee}°`  : '---°';
+    document.getElementById('angleLeftKnee').textContent   = lKnee  !== null ? `${lKnee}°`  : '---°';
+
+    if (!showAnglesOnHud) return;
+
+    const angleLabels = [
+      { pt: landmarks[14], val: rElbow },
+      { pt: landmarks[13], val: lElbow },
+      { pt: landmarks[26], val: rKnee },
+      { pt: landmarks[25], val: lKnee }
+    ];
+
+    for (const item of angleLabels) {
+      if (item.val === null || !item.pt) continue;
+      const x = item.pt.x * w;
+      const y = item.pt.y * h;
+
+      ctx.save();
+      ctx.translate(x, y);
+      // キャンバス全体が鏡像反転している場合、文字が裏返らないように再反転する
+      if (isMirrored) {
+        ctx.scale(-1, 1);
+      }
+      ctx.font = '900 18px sans-serif';
+      ctx.fillStyle = '#fde047';
+      ctx.strokeStyle = '#090d16';
+      ctx.lineWidth = 4;
+      const label = `${item.val}°`;
+      ctx.strokeText(label, 12, -8);
+      ctx.fillText(label, 12, -8);
+      ctx.restore();
+    }
+  }
+
+  function resetAngleCards() {
+    document.getElementById('angleRightElbow').textContent = '---°';
+    document.getElementById('angleLeftElbow').textContent  = '---°';
+    document.getElementById('angleRightKnee').textContent  = '---°';
+    document.getElementById('angleLeftKnee').textContent   = '---°';
+  }
+
+  // ==========================================================================
+  // カメラ起動・フレーム解析ループ
+  // ==========================================================================
+  async function startCamera() {
+    try {
+      startBtn.disabled = true;
+      overlayIcon.textContent = '⏳';
+      overlayTitle.textContent = 'AIモデルとカメラを準備中...';
+      overlayDesc.textContent = '初回起動時はAI学習データの読み込みに数秒かかる場合があります。';
+      setStatus('', '起動中...');
+
+      await initPoseAI();
+
+      if (currentStream) {
+        currentStream.getTracks().forEach(track => track.stop());
+      }
+
+      currentStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: facingMode,
+          width: { ideal: 960 },
+          height: { ideal: 600 }
+        },
+        audio: false
+      });
+
+      videoEl.srcObject = currentStream;
+      await new Promise((resolve) => {
+        videoEl.onloadedmetadata = () => resolve();
+      });
+      await videoEl.play();
+
+      overlayScreen.classList.add('hidden');
+      setStatus('active', 'リアルタイム解析中');
+
+      // コントロールボタンを有効化
+      btnStickMode.disabled  = false;
+      btnShowAngles.disabled = false;
+      btnFlipCamera.disabled = false;
+      btnRecord.disabled     = false;
+      btnSnapshot.disabled   = false;
+
+      if (animFrameId) cancelAnimationFrame(animFrameId);
+      processVideoLoop();
+    } catch (err) {
+      startBtn.disabled = false;
+      overlayScreen.classList.remove('hidden');
+      overlayIcon.textContent = '⚠️';
+      overlayTitle.textContent = 'カメラを起動できませんでした';
+      overlayDesc.textContent = `エラー詳細: ${err.message || 'カメラのアクセス権限が拒否されたか、カメラが見つかりません。ブラウザの設定でカメラを許可して再試行してください。'}`;
+      startBtn.textContent = '🔄 再試行する';
+      setStatus('error', 'エラー');
+    }
+  }
+
+  async function processVideoLoop() {
+    const activeSource = useBaseVideoFile ? baseVideoEl : videoEl;
+
+    if (activeSource.readyState >= 2 && !isProcessing && poseDetector) {
+      isProcessing = true;
+      try {
+        await poseDetector.send({ image: activeSource });
+      } catch (e) {
+        // 一時的なフレーム処理スキップは安全に無視
+      }
+      isProcessing = false;
+    }
+
+    // 重ね合わせ動画が有効な場合、第2AIでその骨格も並列解析する
+    if (hasRefVideo && showRefSkeleton && refVideoEl.readyState >= 2 && !isRefProcessing && refPoseDetector) {
+      isRefProcessing = true;
+      try {
+        await refPoseDetector.send({ image: refVideoEl });
+      } catch (e) {
+        // 安全に無視
+      }
+      isRefProcessing = false;
+    }
+
+    animFrameId = requestAnimationFrame(processVideoLoop);
+  }
+
+  // ==========================================================================
+  // 動画2枚重ね合わせ（オーバーレイ比較）のイベント処理
+  // ==========================================================================
+  async function ensureSessionRunning() {
+    await initPoseAI();
+    overlayScreen.classList.add('hidden');
+    btnStickMode.disabled  = false;
+    btnShowAngles.disabled = false;
+    btnRecord.disabled     = false;
+    btnSnapshot.disabled   = false;
+    if (!animFrameId) {
+      processVideoLoop();
+    }
+  }
+
+  // 1本目：カメラの代わりに動画ファイルをベースにする場合
+  inputBaseVideo.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      if (currentStream) {
+        currentStream.getTracks().forEach(t => t.stop());
+        currentStream = null;
+      }
+      useBaseVideoFile = true;
+      baseVideoEl.src = URL.createObjectURL(file);
+      await baseVideoEl.play();
+
+      await ensureSessionRunning();
+      btnFlipCamera.disabled = true;
+      videoMixerControls.classList.add('visible');
+      setStatus('active', '動画ファイル解析中');
+      showToast('📁 ベース動画を読み込みました');
+    } catch (err) {
+      showToast('動画の読み込みに失敗しました');
+    }
+  });
+
+  // 2本目：重ね合わせるお手本動画を選択した場合
+  inputRefVideo.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      await initRefPoseAI();
+      refVideoEl.src = URL.createObjectURL(file);
+      await refVideoEl.play();
+      hasRefVideo = true;
+      latestRefLandmarks = null;
+
+      // カメラもベース動画も未起動なら、カメラを自動起動して重ねる
+      if (!useBaseVideoFile && !currentStream) {
+        await startCamera();
+      } else {
+        await ensureSessionRunning();
+      }
+
+      videoMixerControls.classList.add('visible');
+      showToast('➕ お手本動画を重ね合わせました！スライダーで透明度を調整できます');
+    } catch (err) {
+      showToast('お手本動画の読み込みに失敗しました');
+    }
+  });
+
+  overlayOpacitySlider.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    overlayOpacity = val / 100;
+    opacityValueText.textContent = val;
+  });
+
+  btnTogglePlayBoth.addEventListener('click', () => {
+    const targets = [];
+    if (useBaseVideoFile) targets.push(baseVideoEl);
+    if (hasRefVideo) targets.push(refVideoEl);
+    if (targets.length === 0) return;
+
+    const shouldPlay = targets[0].paused;
+    targets.forEach(v => {
+      if (shouldPlay) v.play();
+      else v.pause();
+    });
+    showToast(shouldPlay ? '▶ 再生しました' : '⏸ 一時停止しました');
+  });
+
+  function setPlaybackRate(rate, activeBtnId) {
+    [baseVideoEl, refVideoEl].forEach(v => {
+      v.playbackRate = rate;
+    });
+    ['btnSpeed025', 'btnSpeed05', 'btnSpeed10'].forEach(id => {
+      document.getElementById(id).classList.toggle('active', id === activeBtnId);
+    });
+    showToast(`再生速度: ${rate}倍速`);
+  }
+
+  document.getElementById('btnSpeed025').addEventListener('click', () => setPlaybackRate(0.25, 'btnSpeed025'));
+  document.getElementById('btnSpeed05').addEventListener('click', () => setPlaybackRate(0.5, 'btnSpeed05'));
+  document.getElementById('btnSpeed10').addEventListener('click', () => setPlaybackRate(1.0, 'btnSpeed10'));
+
+  btnRefSkeleton.addEventListener('click', () => {
+    showRefSkeleton = !showRefSkeleton;
+    btnRefSkeleton.classList.toggle('active', showRefSkeleton);
+    btnRefSkeleton.textContent = showRefSkeleton ? '🟠 重ね動画の骨格 ON' : '⚪ 重ね動画の骨格 OFF';
+  });
+
+  btnClearOverlay.addEventListener('click', () => {
+    hasRefVideo = false;
+    latestRefLandmarks = null;
+    refVideoEl.pause();
+    refVideoEl.removeAttribute('src');
+    inputRefVideo.value = '';
+    if (!useBaseVideoFile) {
+      videoMixerControls.classList.remove('visible');
+    }
+    showToast('重ね合わせ動画を解除しました');
+  });
+
+  // ==========================================================================
+  // ボタンイベント設定
+  // ==========================================================================
+  startBtn.addEventListener('click', () => {
+    useBaseVideoFile = false;
+    startCamera();
+  });
+
+  btnStickMode.addEventListener('click', () => {
+    isStickOnly = !isStickOnly;
+    btnStickMode.classList.toggle('active', isStickOnly);
+    btnStickMode.textContent = isStickOnly ? '👤 カメラ映像に戻す' : '🦴 骨格のみ（背景隠し）';
+  });
+
+  btnShowAngles.addEventListener('click', () => {
+    showAnglesOnHud = !showAnglesOnHud;
+    btnShowAngles.classList.toggle('active', showAnglesOnHud);
+    btnShowAngles.textContent = showAnglesOnHud ? '📐 関節角度表示 ON' : '📐 関節角度表示 OFF';
+  });
+
+  btnFlipCamera.addEventListener('click', () => {
+    if (useBaseVideoFile) return;
+    facingMode = (facingMode === 'user') ? 'environment' : 'user';
+    startCamera();
+  });
+
+  // キャンバス録画の開始・停止処理
+  function getSupportedMimeType() {
+    const types = [
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm'
+    ];
+    for (const t of types) {
+      if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t)) {
+        return t;
+      }
+    }
+    return '';
+  }
+
+  btnRecord.addEventListener('click', () => {
+    if (!isRecording) {
+      // 録画開始
+      try {
+        if (typeof canvasEl.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+          showToast('⚠️ このブラウザは録画機能に対応していません');
+          return;
+        }
+        const stream = canvasEl.captureStream(30); // 30fpsでキャンバスをキャプチャ
+        const mimeType = getSupportedMimeType();
+        const options = mimeType ? { mimeType } : undefined;
+
+        recordedChunks = [];
+        mediaRecorder = new MediaRecorder(stream, options);
+
+        mediaRecorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) {
+            recordedChunks.push(event.data);
+          }
+        };
+
+        mediaRecorder.onstop = () => {
+          const finalType = mediaRecorder.mimeType || 'video/webm';
+          const ext = finalType.includes('mp4') ? 'mp4' : 'webm';
+          const blob = new Blob(recordedChunks, { type: finalType });
+          const url = URL.createObjectURL(blob);
+
+          const link = document.createElement('a');
+          const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+          link.download = `detarame_skeleton_${timestamp}.${ext}`;
+          link.href = url;
+          link.click();
+
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          showToast(`🎬 録画データ(.${ext})を保存しました！`);
+        };
+
+        mediaRecorder.start(200);
+        isRecording = true;
+        btnRecord.classList.add('recording');
+        btnRecord.textContent = '⏹️ 録画停止＆保存';
+        showToast('🔴 録画を開始しました！');
+      } catch (err) {
+        showToast('録画の開始に失敗しました');
+      }
+    } else {
+      // 録画停止＆自動保存
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+      }
+      isRecording = false;
+      btnRecord.classList.remove('recording');
+      btnRecord.textContent = '🔴 録画開始';
+    }
+  });
+
+  btnSnapshot.addEventListener('click', () => {
+    try {
+      const link = document.createElement('a');
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      link.download = `detarame_skeleton_${timestamp}.png`;
+      link.href = canvasEl.toDataURL('image/png');
+      link.click();
+      showToast('📸 現在の骨格画像を保存しました！');
+    } catch (e) {
+      showToast('画像の保存に失敗しました');
+    }
+  });
+</script>
+</body>
+</html>
